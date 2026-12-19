@@ -10,6 +10,180 @@
 
 ---
 
+## Replay diário de EUR/USD
+
+Na raiz do repositório, com Python 3.13, instale as dependências e execute:
+
+```powershell
+python -m pip install -r requirements-replay.txt
+python -m src.libellula.replay > replay-eurusd.jsonl
+```
+
+O worker calcula os indicadores técnicos, as cinco partes do envelope de
+risco e as previsões do TFT a partir do CSV original. Em seguida, combina
+envelope e previsão por data para reconstruir as 29 variáveis do estado de
+RL. Usa os pesos versionados do TFT e do RL. Os argumentos `--csv`,
+`--tft` e `--checkpoint` permitem informar arquivos compatíveis.
+O argumento `--state` carrega um Parquet materializado para reproduzir o
+modo anterior de comparação.
+
+Cada linha JSON representa uma barra em ordem de data. No modo de cálculo,
+o registro inclui `indicators`, `risk_envelope`, `tft` e `rl_state`.
+Valores indisponíveis são registrados como `null`. Quando há decisão,
+`sacred_outputs` contém `direction`, `exposure`, `tp_distance` e `sl_distance`.
+Barras sem estado de RL ou com OHLC inválido recebem um status explícito.
+A operação simulada aparece em `settlement` na barra seguinte, com a data da
+decisão original. Se essa barra tiver OHLC inválido, o worker registra a
+ocorrência e descarta a execução simulada. A banca começa com o capital do
+checkpoint e segue continuamente, com os custos zerados do simulador original.
+
+O replay reconstrói o pré-processamento do TFT e ajusta EPF e previsão por
+quantis no recorte histórico original. A primeira barra elegível é
+2024-07-18, cujo fechamento já fornece o último retorno dessa calibração.
+Para reusar os pesos, o CSV precisa conter o mesmo histórico de calibração.
+As janelas são calculadas sobre a série original, incluindo as barras com
+OHLC inconsistente para reproduzir os indicadores históricos. O simulador
+bloqueia decisões e liquidações que dependeriam diretamente dessas barras.
+As decisões incluem datas usadas no treinamento do RL e servem para
+verificar a execução do pipeline.
+
+## Feeds de mercado em modo sombra
+
+Os adaptadores ficam em `src/libellula/feeds/`. O comando
+`python -m src.libellula.shadow` usa OANDA Practice por padrão. Escolha
+`--provider twelvedata` para consultar EUR/USD diário pela Twelve Data.
+Configure a credencial indicada na mesma sessão do PowerShell que executará
+o worker.
+
+| Fornecedor | Variável de ambiente | SQLite padrão | Intervalo de consulta |
+| --- | --- | --- | --- |
+| `oanda` | `OANDA_PRACTICE_TOKEN` | `.libellula/oanda-shadow.sqlite3` | 60 s |
+| `twelvedata` | `TWELVEDATA_API_KEY` | `.libellula/twelvedata-shadow.sqlite3` | 300 s |
+
+Na raiz do repositório:
+
+```powershell
+# Gera o relatório de comparação por data, com diferenças OHLC em pips
+python -m src.libellula.shadow --compare-only > comparacao-oanda.json
+
+# Faz uma consulta e processa as barras completas disponíveis
+python -m src.libellula.shadow --once
+
+# Consulta continuamente, a cada 60 segundos por padrão
+python -m src.libellula.shadow
+
+# Exporta o que já foi persistido, sem precisar do token
+python -m src.libellula.shadow --export comparison > comparacao-oanda.json
+python -m src.libellula.shadow --export decisions > decisoes-sombra.jsonl
+```
+
+Para a Twelve Data, use o mesmo comando com o fornecedor explícito, inclusive
+na exportação:
+
+```powershell
+python -m src.libellula.shadow --provider twelvedata --compare-only > comparacao-twelvedata.json
+python -m src.libellula.shadow --provider twelvedata --once
+python -m src.libellula.shadow --provider twelvedata
+python -m src.libellula.shadow --provider twelvedata --export decisions > decisoes-twelvedata.jsonl
+python -m src.libellula.shadow --provider twelvedata --export candles > barras-twelvedata.jsonl
+python -m src.libellula.shadow --provider twelvedata --audit-calendar
+```
+
+A OANDA oferece preço médio (mid), abertura sem suavização e fechamento às
+17h de Nova York. O adaptador aceita barras marcadas como completas. A Twelve
+Data fornece OHLC diário em `Australia/Sydney`. O adaptador usa o fim do dia
+local e espera dois minutos antes de aceitar a barra, pois a API não fornece
+marcador de conclusão. No modo sombra, apenas as barras da Twelve Data
+datadas de segunda a sexta entram nos cálculos. Sábados e domingos ficam
+no SQLite para auditoria. O filtro também vale para barras da Twelve Data
+já armazenadas. Decisões históricas gravadas antes do filtro seguem
+disponíveis no banco. Para verificar o calendário sem consultar a API,
+`--audit-calendar` conta barras e outputs por tipo de sessão e lista as
+datas de fim de semana, inclusive aquelas com outputs históricos. O relatório compara cada
+fonte com o legado pela data da sessão e registra diferenças OHLC por
+barra, médias e máximos em pips e lacunas na janela sobreposta. O horário de
+fechamento do CSV legado é desconhecido.
+
+O CSV preserva o histórico de calibração dos modelos. O worker acrescenta à
+simulação as barras do fornecedor posteriores à última data do CSV, incluindo as que
+estiverem disponíveis no primeiro processamento. A banca simulada parte do
+capital inicial do checkpoint e percorre o histórico antes de gerar essas
+decisões. O campo `Change %` das novas barras é calculado entre fechamentos
+consecutivos da série combinada, em pontos percentuais com duas casas.
+
+Cada SQLite local (configurável com `--db`) pertence a um fornecedor.
+O worker grava cotação e decisão na mesma transação e retoma a consulta após a última
+barra persistida. O ciclo contínuo repete a consulta em falhas temporárias
+da rede ou da API. Use outro banco se trocar o CSV ou os pesos dos modelos.
+Os únicos resultados operacionais são registros em sombra e liquidações
+simuladas. A integração faz consultas GET ao endpoint de cotações.
+
+### Execução agendada da Twelve Data
+
+A automação local **Libellula — Twelve Data em sombra** roda de segunda
+a sexta às **11h30 em São Paulo**. Isso corresponde a 00h30 ou 01h30
+do dia seguinte em Sydney, conforme o horário de verão australiano.
+O worker já pode consultar a barra diária encerrada. O computador e o
+Codex precisam estar disponíveis no horário agendado.
+
+A automação chama `python -m src.libellula.scheduled_shadow`. O módulo lê
+`TWELVEDATA_API_KEY` do ambiente do usuário do Windows e executa o
+worker uma única vez em modo sombra. O banco recorrente é
+`.libellula/twelvedata-shadow.sqlite3`. O primeiro processamento pode
+consultar várias páginas do histórico. Em regime normal, cada dia
+agendado faz no máximo uma requisição, salvo se houver um intervalo de
+mais de 1.000 dias a recuperar. Execuções manuais também podem consumir
+cota.
+
+Cadastre a chave no PowerShell com entrada mascarada:
+
+```powershell
+$chave = Read-Host "Cole a chave da Twelve Data" -AsSecureString
+[Environment]::SetEnvironmentVariable(
+    'TWELVEDATA_API_KEY',
+    [System.Net.NetworkCredential]::new('', $chave).Password,
+    'User'
+)
+Remove-Variable chave
+```
+
+Para testar manualmente o mesmo procedimento ou auditar um banco já
+preenchido, na raiz do projeto:
+
+```powershell
+python -m src.libellula.scheduled_shadow
+python -m src.libellula.shadow --provider twelvedata --audit-calendar
+```
+
+### Docker e CI do worker em sombra
+
+Na raiz do repositório, construa a imagem e execute uma coleta da Twelve Data.
+O Docker lê `TWELVEDATA_API_KEY` do ambiente do PowerShell que chama o
+comando. Use o prompt mascarado descrito acima para carregar a chave e,
+se ela já estiver salva no Windows, copie-a para a sessão sem imprimir o valor.
+
+```powershell
+docker build -t libellula-shadow:local .
+$env:TWELVEDATA_API_KEY = [Environment]::GetEnvironmentVariable('TWELVEDATA_API_KEY', 'User')
+docker run --rm --env TWELVEDATA_API_KEY --mount source=libellula-twelvedata,target=/app/.libellula libellula-shadow:local
+```
+
+A imagem roda em CPU, com usuário sem privilégios e `--once` em modo
+sombra por padrão. O volume `libellula-twelvedata` conserva a base SQLite
+entre execuções. A chave é fornecida ao contêiner em tempo de execução.
+Use um volume separado se executar com outro fornecedor.
+
+Para auditar o volume local:
+
+```powershell
+docker run --rm --network none --mount source=libellula-twelvedata,target=/app/.libellula,readonly libellula-shadow:local --provider twelvedata --audit-calendar
+```
+
+O GitHub Actions constrói a imagem em pushes e pull requests e roda os
+testes do replay, da ingestão e do modo sombra dentro dela, com a rede
+desabilitada durante os testes. O workflow também aceita execução manual.
+A publicação da imagem em um registry e o deploy neste estágio são manuais.
+
 ## 1. Objective
 
 Libellula is a modular machine learning architecture designed to solve a capital allocation problem under structural uncertainty.

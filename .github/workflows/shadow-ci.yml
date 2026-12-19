@@ -1,0 +1,32 @@
+name: Shadow worker CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shadow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build shadow worker image
+        run: docker build --tag libellula-shadow:ci .
+
+      - name: Check shadow CLI
+        run: docker run --rm --network none libellula-shadow:ci --help
+
+      - name: Run offline tests inside the image
+        # Os testes e a referência histórica são insumos exclusivos do CI.
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
+            --mount "type=bind,source=$PWD/data/processed/rl_state,target=/app/data/processed/rl_state,readonly" \
+            --entrypoint python libellula-shadow:ci -m unittest discover -s tests -v

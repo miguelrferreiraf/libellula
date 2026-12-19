@@ -13,6 +13,9 @@ tft_env/
 # Torch logs
 lightning_logs/
 
+# Local shadow worker state
+.libellula/
+
 # OS
 .DS_Store
 Thumbs.db
