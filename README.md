@@ -184,6 +184,35 @@ testes do replay, da ingestão e do modo sombra dentro dela, com a rede
 desabilitada durante os testes. O workflow também aceita execução manual.
 A publicação da imagem em um registry e o deploy neste estágio são manuais.
 
+## Dashboard local
+
+Na raiz do Libellula, instale as dependências da interface e suba o
+FastAPI no endereço local:
+
+```powershell
+python -m pip install -r requirements-dashboard.txt
+python -m src.libellula.dashboard
+```
+
+Abra [http://127.0.0.1:8000](http://127.0.0.1:8000). A página atualiza a
+cada 30 segundos. O botão **Atualizar** relê o SQLite e o status do CI
+disponível, sujeito ao cache de um minuto da consulta ao GitHub.
+
+- **Última barra fechada** mostra a sessão, o horário UTC de fechamento e o
+  OHLC. Uma barra de fim de semana pode ser a mais recente no banco.
+- **Últimos outputs sagrados** mostra a última decisão com direção,
+  exposição e distâncias percentuais do alvo e do stop. A data pode ser
+  anterior à da última barra.
+- **CI na main** mostra o último run do workflow, o commit, o resultado e
+  o link para os detalhes. Se a consulta ao GitHub falhar, as informações
+  do SQLite continuam disponíveis.
+
+O SQLite padrão é `.libellula/twelvedata-shadow.sqlite3`. Para inspecionar
+outra base, defina `$env:LIBELLULA_DASHBOARD_DB = 'C:\caminho\base.sqlite3'`
+antes de subir o servidor. O dashboard abre a base em modo somente
+leitura e consulta apenas o GitHub Actions. Ele usa os registros do worker
+em sombra e pode ser encerrado com `Ctrl+C`.
+
 ## 1. Objective
 
 Libellula is a modular machine learning architecture designed to solve a capital allocation problem under structural uncertainty.
