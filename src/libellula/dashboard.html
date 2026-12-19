@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Libellula · Modo sombra</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #192e2d; background: #f4f7f5; }
+  * { box-sizing: border-box; }
+  body { max-width: 1100px; margin: auto; padding: clamp(20px, 5vw, 60px); }
+  header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 32px; }
+  h1 { font-size: clamp(2rem, 5vw, 3.6rem); letter-spacing: -.045em; margin: 0; }
+  h2 { margin: 0 0 16px; font-size: 1.15rem; }
+  p { margin: 8px 0; color: #526763; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+  section { background: white; border: 1px solid #d8e3df; border-radius: 14px; padding: 22px; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; font-variant-numeric: tabular-nums; }
+  dt { color: #526763; } dd { margin: 0; text-align: right; }
+  a { color: #17654d; font-weight: 650; }
+  button { font: inherit; font-weight: 600; background: #194f42; color: white; border: 0; border-radius: 7px; padding: 10px 16px; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .note { font-size: .85rem; overflow-wrap: anywhere; }
+  .value { font-weight: 700; }
+</style>
+<body>
+  <main>
+    <header>
+      <div><h1>Libellula</h1><p>EUR/USD diário · Modo sombra</p></div>
+      <button type="button" id="refresh">Atualizar</button>
+    </header>
+    <div class="grid">
+      <section>
+        <h2>Última barra fechada</h2>
+        <p id="bar-status" class="value" aria-live="polite">Carregando…</p>
+        <p id="bar-close" class="note"></p>
+        <dl id="prices"></dl>
+        <p id="database" class="note"></p>
+      </section>
+      <section>
+        <h2>Últimos outputs sagrados</h2>
+        <p id="decision-status" class="value" aria-live="polite">Carregando…</p>
+        <p id="decision-source" class="note"></p>
+        <dl id="outputs"></dl>
+      </section>
+      <section>
+        <h2>CI na main</h2>
+        <p id="ci-status" class="value" aria-live="polite">Carregando…</p>
+        <p id="ci-detail" class="note"></p>
+        <a id="ci-link" href="https://github.com/miguelrferreiraf/libellula/actions/workflows/shadow-ci.yml">Abrir no GitHub Actions</a>
+      </section>
+    </div>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    const date = (value) => value.split("-").reverse().join("/");
+    const price = (value) => Number(value).toLocaleString("pt-BR", {maximumFractionDigits: 6});
+    const pct = (value) => Number(value).toLocaleString("pt-BR", {style: "percent", maximumFractionDigits: 4});
+    const direction = {"-1": "Vendida", "0": "Fora", "1": "Comprada"};
+    const labels = {success: "Aprovado", failure: "Falhou", cancelled: "Cancelado",
+      in_progress: "Em execução", queued: "Na fila", completed: "Concluído"};
+
+    function values(id, entries) {
+      const nodes = entries.flatMap(([label, value]) => {
+        const title = document.createElement("dt");
+        const detail = document.createElement("dd");
+        title.textContent = label;
+        detail.textContent = value;
+        return [title, detail];
+      });
+      el(id).replaceChildren(...nodes);
+    }
+
+    async function get(url) {
+      const response = await fetch(url, {cache: "no-store"});
+      if (!response.ok) throw new Error("Falha de leitura");
+      return response.json();
+    }
+
+    async function shadow() {
+      const data = await get("/api/shadow").catch(() => ({state: "unavailable"}));
+      const bar = data.candle;
+      const decision = data.decision;
+      const errors = {missing: "Banco ainda não criado", empty: "Nenhuma barra armazenada",
+        unavailable: "SQLite indisponível"};
+      el("bar-status").textContent = bar ? date(bar.date) : errors[data.state];
+      el("bar-close").textContent = bar ? "Fechamento UTC · " + bar.aligned_close : "";
+      el("database").textContent = data.database ? "SQLite · " + data.database : "";
+      values("prices", bar ? [["Abertura", price(bar.prices.Open)], ["Máxima", price(bar.prices.High)],
+        ["Mínima", price(bar.prices.Low)], ["Fechamento", price(bar.prices.Close)]] : []);
+      el("decision-status").textContent = decision ? date(decision.date) : "Nenhuma decisão disponível";
+      el("decision-source").textContent = decision ? decision.source + " · " + decision.mode : "";
+      const out = decision?.sacred_outputs;
+      values("outputs", out ? [["Direção", direction[out.direction] ?? out.direction],
+        ["Exposição", pct(out.exposure)], ["Distância do alvo", pct(out.tp_distance)],
+        ["Distância do stop", pct(out.sl_distance)]] : []);
+    }
+
+    async function ci() {
+      const data = await get("/api/ci").catch(() => ({state: "unavailable"}));
+      const key = data.conclusion || data.status;
+      el("ci-status").textContent = data.state === "ready" ? (labels[key] ?? key) :
+        data.state === "empty" ? "Nenhuma execução na main" : "GitHub Actions indisponível";
+      el("ci-detail").textContent = data.state === "ready" ?
+        "#" + data.number + " · " + data.commit + " · " + data.updated_at : "";
+      if (data.url) el("ci-link").href = data.url;
+    }
+
+    async function refresh() {
+      el("refresh").disabled = true;
+      try { await Promise.all([shadow(), ci()]); }
+      finally { el("refresh").disabled = false; }
+    }
+    el("refresh").addEventListener("click", refresh);
+    refresh();
+    setInterval(refresh, 30000);
+  </script>
+</body>
+</html>
