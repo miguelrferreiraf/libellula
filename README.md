@@ -182,7 +182,21 @@ docker run --rm --network none --mount source=libellula-twelvedata,target=/app/.
 O GitHub Actions constrói a imagem em pushes e pull requests e roda os
 testes do replay, da ingestão e do modo sombra dentro dela, com a rede
 desabilitada durante os testes. O workflow também aceita execução manual.
-A publicação da imagem em um registry e o deploy neste estágio são manuais.
+Em pushes na `main`, depois que os jobs do worker e do dashboard passam,
+o workflow publica no GitHub Container Registry a mesma imagem que rodou
+os testes. A imagem recebe a tag `sha-<SHA completo do commit>`, exibida
+no resumo do job de publicação. A publicação usa o `GITHUB_TOKEN` do
+workflow. O pacote pode exigir autenticação para baixar a imagem,
+conforme sua visibilidade no GitHub.
+
+O deploy é manual. Substitua a tag abaixo pela que apareceu no resumo do
+job e rode com a chave de mercado já carregada no ambiente:
+
+```powershell
+$imagem = 'ghcr.io/miguelrferreiraf/libellula-shadow:sha-<SHA completo do commit>'
+docker pull $imagem
+docker run --rm --env TWELVEDATA_API_KEY --mount source=libellula-twelvedata,target=/app/.libellula $imagem
+```
 
 ## Dashboard local
 
