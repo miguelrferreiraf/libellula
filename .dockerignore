@@ -1,0 +1,16 @@
+**
+!requirements-replay.txt
+!src/
+!src/libellula/
+!src/libellula/**
+src/libellula/**/__pycache__/
+src/libellula/**/*.pyc
+!data/
+!data/raw/
+!data/raw/EUR_USD.csv
+!notebooks/
+!notebooks/Predictive_TFT_model/
+!notebooks/Predictive_TFT_model/tft_model.pth
+!notebooks/modelo_RL_gestao_banca/
+!notebooks/modelo_RL_gestao_banca/resultados/
+!notebooks/modelo_RL_gestao_banca/resultados/agent_checkpoint.pt
