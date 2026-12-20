@@ -5,3 +5,4 @@ torch==2.11.0
 scikit-learn==1.8.0
 scipy==1.17.0
 pytorch-forecasting==1.6.1
+huggingface-hub==2.8.0

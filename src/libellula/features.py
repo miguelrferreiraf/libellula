@@ -66,15 +66,20 @@ def extreme_value_features(values):
     return shape, scale, var, cvar
 
 
-def risk_envelope(indicators):
-    complete = indicators.dropna()
-    live = complete.loc[FIRST_PREDICTION:]
-    if live.empty:
-        return pd.DataFrame(index=live.index)
+QUANTILES = (0.05, 0.25, 0.50, 0.75, 0.95)
+QUANTILE_COLUMNS = ("quantile_lower", "q25", "q50", "q75", "quantile_upper")
 
+
+def risk_inputs(complete):
     # O setup histórico usa Change % como fração. O TFT usa pontos percentuais.
     inputs = complete.copy()
     inputs["Change %"] /= 100
+    return inputs
+
+
+def fit_risk(indicators):
+    complete = indicators.dropna()
+    inputs = risk_inputs(complete)
     training = inputs.loc[inputs.index < FIRST_PREDICTION]
     if training.empty or FIRST_PREDICTION not in complete.index:
         raise ValueError("O CSV precisa conter o período histórico de calibração.")
@@ -82,9 +87,25 @@ def risk_envelope(indicators):
     y_train = targets.loc[training.index]
     scaler = StandardScaler().fit(training)
     train_values = scaler.transform(training)
-    live_values = scaler.transform(inputs.loc[live.index])
-
     epf = LogisticRegression(max_iter=1000).fit(train_values, y_train > 0)
+    quantile_models = [
+        GradientBoostingRegressor(
+            loss="quantile", alpha=quantile, n_estimators=300,
+            learning_rate=0.05, max_depth=3, random_state=42,
+        ).fit(train_values, y_train)
+        for quantile in QUANTILES
+    ]
+    return scaler, epf, quantile_models
+
+
+def risk_envelope(indicators, fitted=None):
+    complete = indicators.dropna()
+    live = complete.loc[FIRST_PREDICTION:]
+    if live.empty:
+        return pd.DataFrame(index=live.index)
+
+    scaler, epf, quantile_models = fit_risk(indicators) if fitted is None else fitted
+    live_values = scaler.transform(risk_inputs(live))
     probability = pd.Series(epf.predict_proba(live_values)[:, 1], index=live.index)
     score = probability.rolling(50, min_periods=1).mean()
     price = live["Price"]
@@ -95,14 +116,8 @@ def risk_envelope(indicators):
     midpoint = (risk["epf_upper"] + risk["epf_lower"]) / 2
     risk["epf_asymmetry"] = (price - midpoint) / risk["epf_width"]
 
-    quantiles = (0.05, 0.25, 0.50, 0.75, 0.95)
-    columns = ("quantile_lower", "q25", "q50", "q75", "quantile_upper")
-    for quantile, column in zip(quantiles, columns):
-        model = GradientBoostingRegressor(
-            loss="quantile", alpha=quantile, n_estimators=300,
-            learning_rate=0.05, max_depth=3, random_state=42,
-        )
-        risk[column] = model.fit(train_values, y_train).predict(live_values)
+    for column, model in zip(QUANTILE_COLUMNS, quantile_models, strict=True):
+        risk[column] = model.predict(live_values)
     risk["quantile_width"] = risk["quantile_upper"] - risk["quantile_lower"]
     risk["quantile_skew"] = (risk["q75"] - risk["q50"]) - (risk["q50"] - risk["q25"])
     width = risk["quantile_width"].replace(0, np.nan)

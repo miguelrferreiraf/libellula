@@ -47,6 +47,52 @@ bloqueia decisões e liquidações que dependeriam diretamente dessas barras.
 As decisões incluem datas usadas no treinamento do RL e servem para
 verificar a execução do pipeline.
 
+## Pacote reproduzível de modelos
+
+Na raiz do repositório, com as dependências do replay instaladas:
+
+```powershell
+python -m src.libellula.model_bundle .libellula/modelos-v1
+python -m src.libellula.replay --bundle .libellula/modelos-v1 > replay-modelos-v1.jsonl
+```
+
+O pacote inclui os checkpoints do TFT e do RL, a configuração e as
+transformações ajustadas do TFT, e os ajustes do EPF e dos cinco modelos
+de quantis. O checkpoint do RL já contém a normalização e a ordem das
+variáveis. A recarga reutiliza esses ajustes. Os indicadores e as métricas
+de risco que usam janelas móveis continuam sendo calculados a partir das
+barras do CSV, que é informado separadamente.
+
+O manifesto registra o SHA-256 do CSV de referência, do código relevante
+e dos arquivos exportados, além do esquema e das versões das dependências.
+O carregador verifica versões e integridade antes da recarga. O arquivo
+Joblib restaura objetos Python, portanto use apenas pacotes de origem
+confiável. O exportador exige um diretório de destino novo.
+
+### Worker com a revisão v1 do Hugging Face
+
+Instale as dependências atualizadas com
+`python -m pip install -r requirements-replay.txt`. No Hugging Face, crie
+um token com papel **Read** que tenha acesso a `migbora2857/libellula-models`.
+Cole-o somente no prompt mascarado, na sessão PowerShell do worker:
+
+```powershell
+$token = Read-Host "Cole o token Read do Hugging Face" -AsSecureString
+$env:LIBELLULA_HF_READ_TOKEN = [System.Net.NetworkCredential]::new('', $token).Password
+Remove-Variable token
+python -m src.libellula.shadow --provider twelvedata --hub-v1 --once
+```
+
+O worker também precisa da credencial do fornecedor de cotações. Ele valida
+o papel Read, baixa a revisão `371e4752b84d9619c6d5e1632c129c9f6d19d453`
+e confere o hash fixado do manifesto antes de recarregar o pacote. A opção
+`--hub-v1` registra o SHA nos resultados e usa por padrão
+`.libellula/twelvedata-shadow-hub-v1.sqlite3` com o fornecedor Twelve Data.
+O agendamento existente continua usando os checkpoints locais.
+Para rodar o contêiner manualmente com a revisão remota, passe
+`--env LIBELLULA_HF_READ_TOKEN` ao Docker e `--provider twelvedata --hub-v1 --once`
+depois do nome da imagem.
+
 ## Feeds de mercado em modo sombra
 
 Os adaptadores ficam em `src/libellula/feeds/`. O comando

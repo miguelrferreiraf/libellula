@@ -112,13 +112,13 @@ def replay(bars, features, agent, *, stages=None):
         yield record
 
 
-def calculate_stages(bars, checkpoint, feature_columns):
+def calculate_stages(bars, checkpoint, feature_columns, *, bundle=None):
     from .features import risk_envelope, technical_indicators
     from .tft import forecast
 
     indicators = technical_indicators(bars)
-    risk = risk_envelope(indicators)
-    prediction = forecast(indicators, checkpoint)
+    risk = risk_envelope(indicators, fitted=bundle.fitted_risk if bundle else None)
+    prediction = forecast(indicators, checkpoint, fitted=bundle.tft_preprocessing if bundle else None)
     features = risk.join(prediction, how="inner")
     if not features.empty and set(features.columns) != set(feature_columns):
         raise ValueError("As colunas calculadas para o estado divergem do checkpoint de RL.")
@@ -130,13 +130,26 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--state", type=Path, help="Usa um estado materializado para comparar replays.")
-    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
-    parser.add_argument("--tft", type=Path, default=DEFAULT_TFT)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--tft", type=Path)
+    parser.add_argument("--bundle", type=Path, help="Recarga pesos e pré-processamento de um pacote confiável.")
     args = parser.parse_args(argv)
+    if args.bundle is not None and any(value is not None for value in (args.state, args.checkpoint, args.tft)):
+        parser.error("--bundle é incompatível com --state, --checkpoint e --tft.")
 
     try:
+        checkpoint = args.checkpoint or DEFAULT_CHECKPOINT
+        tft_path = args.tft or DEFAULT_TFT
+        bundle = None
+        if args.bundle is not None:
+            from .model_bundle import load_bundle
+
+            bundle = load_bundle(args.bundle)
+            checkpoint, tft_path = bundle.rl_checkpoint, bundle.tft_checkpoint
         bars = load_bars(args.csv, include_change=args.state is None)
-        agent = load_agent(args.checkpoint)
+        agent = load_agent(checkpoint)
+        if bundle and bundle.feature_columns != agent["feature_columns"]:
+            raise ValueError("As colunas de RL divergem do manifesto do pacote.")
         stages = None
         if args.state is not None:
             features = pd.read_parquet(args.state)
@@ -146,7 +159,7 @@ def main(argv=None):
             import torch
 
             torch.set_num_threads(min(4, torch.get_num_threads()))
-            features, stages = calculate_stages(bars, args.tft, agent["feature_columns"])
+            features, stages = calculate_stages(bars, tft_path, agent["feature_columns"], bundle=bundle)
         for record in replay(bars, features, agent, stages=stages):
             print(json.dumps(record, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
