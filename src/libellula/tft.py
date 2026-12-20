@@ -14,17 +14,18 @@ PREDICTION_COLUMNS = ["cotation(t)", "prediction(t+1)", "pred_return", "confiden
 ENCODER_LENGTH = 64
 
 
-def forecast(indicators, checkpoint):
+def dataset_rows(indicators):
     data = indicators.dropna().copy()
-    first = int((data.index < FIRST_PREDICTION).sum())
-    if len(data) == first:
-        return pd.DataFrame(columns=PREDICTION_COLUMNS, index=data.index[:0], dtype=float)
-    if FIRST_PREDICTION not in data.index or first < ENCODER_LENGTH:
-        raise ValueError("Histórico de calibração do TFT ausente ou incompleto.")
-
     data["time_idx"] = np.arange(len(data))
     data["series"] = "asset_1"
-    training = data.iloc[:first].copy()
+    return data
+
+
+def fit_tft(indicators):
+    data = dataset_rows(indicators)
+    training = data.loc[data.index < FIRST_PREDICTION].copy()
+    if FIRST_PREDICTION not in data.index or len(training) < ENCODER_LENGTH:
+        raise ValueError("Histórico de calibração do TFT ausente ou incompleto.")
     returns = indicators.loc[:FIRST_PREDICTION, "Price"].pct_change(fill_method=None)
     training["target"] = returns.shift(-1).loc[training.index]
     dataset = TimeSeriesDataSet(
@@ -41,6 +42,22 @@ def forecast(indicators, checkpoint):
         dataset, hidden_size=32, attention_head_size=4, dropout=0.1,
         hidden_continuous_size=16, loss=QuantileLoss(),
     )
+    return dataset.get_parameters(), model
+
+
+def forecast(indicators, checkpoint, fitted=None):
+    data = dataset_rows(indicators)
+    first = int((data.index < FIRST_PREDICTION).sum())
+    if len(data) == first:
+        return pd.DataFrame(columns=PREDICTION_COLUMNS, index=data.index[:0], dtype=float)
+    if first < ENCODER_LENGTH:
+        raise ValueError("Histórico insuficiente para a janela do TFT.")
+
+    if fitted is None:
+        parameters, model = fit_tft(indicators)
+    else:
+        parameters, configuration = fitted
+        model = TemporalFusionTransformer(**deepcopy(configuration))
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
     model.eval()
 
@@ -49,8 +66,8 @@ def forecast(indicators, checkpoint):
     if list(model.hparams.time_varying_reals_decoder) != ["time_idx"]:
         raise ValueError("Variáveis do decoder do TFT incompatíveis com o replay.")
     data["target"] = 0.0
-    inference = TimeSeriesDataSet.from_dataset(
-        dataset, data.reset_index(drop=True), min_prediction_idx=first,
+    inference = TimeSeriesDataSet.from_parameters(
+        parameters, data.reset_index(drop=True), min_prediction_idx=first,
         stop_randomization=True,
     )
     # Para o EncoderNormalizer, o último alvo do encoder é o retorno realizado
@@ -60,7 +77,7 @@ def forecast(indicators, checkpoint):
         encoder_targets.loc[data.index].to_numpy(), dtype=torch.float32
     )
     windows = encoder_targets.unfold(0, ENCODER_LENGTH, 1)
-    normalizer = deepcopy(dataset.target_normalizer)
+    normalizer = deepcopy(parameters["target_normalizer"])
     predictions = []
     timestamps = []
     with torch.inference_mode():
