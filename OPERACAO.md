@@ -2,7 +2,51 @@
 
 [Voltar ao README](README.md)
 
-Os exemplos com fornecedores de mercado fazem consultas externas e podem consumir cota.
+Os exemplos com fornecedores de mercado fazem consultas externas e podem consumir cota. Para validar apenas com dados locais e modelos do Hub, use o teste Docker descrito a seguir.
+
+## Validação em sombra com Docker
+
+Execute na raiz do projeto com Docker para Linux e a referência local já validada. O teste usa o Hub para obter o pacote e substitui o fornecedor de mercado pelo CSV. A imagem é local e descartamos o contêiner ao terminar.
+
+```powershell
+$ref = (Resolve-Path .libellula/hub-download-v1/replay-huggingface-v1.jsonl).Path
+docker build -t libellula-shadow:check .
+if ($LASTEXITCODE) { throw "Falha no build" }
+$anterior = $env:LIBELLULA_HF_READ_TOKEN
+try {
+    $env:LIBELLULA_HF_READ_TOKEN = [Environment]::GetEnvironmentVariable("LIBELLULA_HF_READ_TOKEN", "User")
+    docker run --rm --env LIBELLULA_HF_READ_TOKEN --env HOME=/tmp --env PYTHONPATH=/app --env HF_HUB_DISABLE_XET=1 `
+        --mount "type=bind,source=$ref,target=/tmp/reference.jsonl,readonly" `
+        --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" `
+        --entrypoint python libellula-shadow:check tests/verify_hub_v1.py /tmp/reference.jsonl
+    if ($LASTEXITCODE) { throw "Validação falhou" }
+} finally {
+    $env:LIBELLULA_HF_READ_TOKEN = $anterior
+}
+```
+
+A comparação usa o formato da referência Windows (JSON por linha com CRLF). O teste captura o replay antes de o worker acrescentar os dados de origem e verifica separadamente o modo sombra e a revisão.
+
+### Critérios de aprovação do replay v1
+
+O teste exige 1.568 barras e 409 decisões na ordem original. Datas, indicadores, direção, status e motivos de encerramento devem coincidir. Só os campos listados em [replay_equivalence.py](tests/replay_equivalence.py) admitem diferenças absolutas, sem arredondamento.
+
+| Campo | Diferença máxima |
+|---|---|
+| Exposição | 1e-7 |
+| Distâncias e preços de alvo e stop, preço de saída | 1e-8 |
+| Capital, pico e resultados bruto e líquido | 1e-6 |
+| Quantidade | 1e-5 |
+| Previsão, retorno previsto e confiança | 2e-9 |
+| Campos EPF e EVT especificados no teste | 1e-12 |
+
+O SHA-256 também precisa coincidir exatamente com o da plataforma. A referência Linux corresponde à imagem local em CPU com o paralelismo padrão. Mudanças de hardware, bibliotecas ou número de threads podem alterar os bytes. Investigue antes de atualizar qualquer hash.
+
+Para comparar as cópias locais sem rede, use o comando abaixo. Os testes históricos usam a referência Windows indicada acima e `.libellula/docker-validation/reference-linux-v1.jsonl`. Sem esses arquivos, a suíte pula os testes históricos e executa os testes unitários do comparador. O comando Docker acima calcula um replay novo e precisa apenas da referência Windows e do acesso Read ao Hub.
+
+```powershell
+python -m unittest discover -s tests -p test_replay_equivalence.py -v
+```
 
 ## Replay diário de EUR/USD
 
@@ -42,8 +86,6 @@ As decisões incluem datas usadas no treinamento do RL e servem para
 verificar a execução do pipeline.
 
 ## Pacote reproduzível de modelos
-
-> Esta seção e o uso de `--hub-v1` dependem da branch [codex/model-bundle-transition](https://github.com/miguelrferreiraf/libellula/tree/codex/model-bundle-transition). A imagem da `main` ainda usa os modelos locais.
 
 Na raiz do repositório, com as dependências do replay instaladas:
 

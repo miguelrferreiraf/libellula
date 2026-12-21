@@ -1,10 +1,12 @@
 # Libellula
 
-**Gestão dinâmica de risco para o mercado de câmbio EUR/USD**
+**Gestão dinâmica de risco para operações financeiras**
 
 ![Libellula](img/libellula.png)
 
 ## 1. O que é o Libellula
+
+O EUR/USD é o primeiro ativo usado no treinamento e na validação dos modelos. A expansão para outros ativos exigirá dados, regras de negociação e testes próprios para cada instrumento.
 
 O Libellula estuda como ajustar uma posição em euro contra dólar a cada fechamento diário. Mesmo quando a previsão aponta na mesma direção por dois dias seguidos, a oscilação do mercado e o saldo da conta podem mudar. Por isso, o sistema reavalia quanto expor e onde encerrar a posição a cada nova decisão.
 
@@ -25,7 +27,7 @@ Chamamos as quatro respostas de **outputs sagrados**. Juntas, elas descrevem uma
 
 O *worker* é o programa que processa as cotações. No desenho hospedado, o servidor executa o worker em um contêiner Docker, um ambiente que reúne código e bibliotecas. O banco de dados precisa ficar em armazenamento persistente para que uma nova execução possa continuar de onde a anterior parou.
 
-Na branch [codex/model-bundle-transition](https://github.com/miguelrferreiraf/libellula/tree/codex/model-bundle-transition), com `--hub-v1`, o worker verifica a credencial de leitura, busca uma versão específica dos modelos no Hugging Face e confere os arquivos antes de usá-los. O agendamento local existente continua usando os modelos salvos no projeto.
+Com `--hub-v1`, o worker verifica a credencial de leitura, busca uma versão específica dos modelos no Hugging Face e confere os arquivos antes de usá-los. O agendamento local existente continua usando os modelos salvos no projeto.
 
 1. **Obter os preços.** O worker consulta o fornecedor configurado, como Twelve Data ou OANDA Practice. Cada barra diária reúne abertura, máxima, mínima e fechamento. O worker verifica o que já está salvo e incorpora as novas barras encerradas.
 2. **Calcular os indicadores.** Médias móveis mostram a tendência em diferentes períodos. Outros indicadores medem a velocidade e a intensidade das mudanças de preço.
@@ -45,13 +47,13 @@ O **replay** percorre as barras históricas em ordem para repetir esse processo.
 | [scheduled_shadow.py](src/libellula/scheduled_shadow.py) | Inicia uma rodada do agendamento local. |
 | [features.py](src/libellula/features.py), [tft.py](src/libellula/tft.py) e [rl_policy.py](src/libellula/rl_policy.py) | Calculam indicadores e risco, estimam o retorno e simulam a gestão da banca. |
 | [replay.py](src/libellula/replay.py) e [shadow_audit.py](src/libellula/shadow_audit.py) | Reconstroem o histórico e permitem verificar em quais dias houve barras e decisões. |
-| [model_bundle.py](https://github.com/miguelrferreiraf/libellula/blob/codex/model-bundle-transition/src/libellula/model_bundle.py) e [hub_bundle.py](https://github.com/miguelrferreiraf/libellula/blob/codex/model-bundle-transition/src/libellula/hub_bundle.py) | Na branch de desenvolvimento, reúnem os modelos e as transformações dos dados em um pacote e verificam a versão baixada. |
+| [model_bundle.py](src/libellula/model_bundle.py) e [hub_bundle.py](src/libellula/hub_bundle.py) | Reúnem os modelos e as transformações dos dados em um pacote e verificam a versão baixada. |
 | [dashboard.py](src/libellula/dashboard.py) e [dashboard.html](src/libellula/dashboard.html) | Fornecem os dados e a página do painel local. |
 | [data/](data/README.md) e [notebooks/](notebooks/) | Documentam os dados e guardam os experimentos de pesquisa. O [CSV de EUR/USD](data/raw/EUR_USD.csv) alimenta o replay. |
 | `.libellula/` | Guarda bancos SQLite, cópias locais dos modelos e resultados fora do Git. |
 | [Dockerfile](Dockerfile), [dependências](requirements-replay.txt), [tests/](tests/) e [workflow de CI](.github/workflows/shadow-ci.yml) | Definem o ambiente, os testes e a publicação da imagem. Publicar uma imagem deixa uma versão disponível para implantação manual. |
 
-O [guia de operação](OPERACAO.md) reúne comandos de instalação, execução com Docker, replay e auditoria. O [prospecto](libellula%20prospecto.pdf) apresenta a pesquisa original.
+O [guia de operação](OPERACAO.md) reúne comandos de instalação, validação com Docker, replay e auditoria. O [prospecto](libellula%20prospecto.pdf) apresenta a pesquisa original.
 
 ## 4. Como ler o painel no localhost
 
@@ -70,7 +72,7 @@ Abra [http://127.0.0.1:8000](http://127.0.0.1:8000). Leia os três cartões nest
 
 A página se atualiza a cada 30 segundos. **Atualizar** relê o banco, e o resultado do GitHub pode ficar em memória por um minuto. O painel consulta o SQLite em modo somente leitura. Atualizar a página não dispara uma coleta de preços.
 
-**Se a decisão esperada não aparecer**, confira qual banco está aberto. O padrão é `.libellula/twelvedata-shadow.sqlite3`. Para ler a base separada da branch de desenvolvimento do worker com `--hub-v1` e Twelve Data, se ela já existir, encerre o painel com `Ctrl+C` e execute na raiz do projeto.
+**Se a decisão esperada não aparecer**, confira qual banco está aberto. O padrão é `.libellula/twelvedata-shadow.sqlite3`. Para ler a base separada do worker com `--hub-v1` e Twelve Data, se ela já existir, encerre o painel com `Ctrl+C` e execute na raiz do projeto.
 
 ```powershell
 $env:LIBELLULA_DASHBOARD_DB = (Resolve-Path .libellula/twelvedata-shadow-hub-v1.sqlite3).Path
