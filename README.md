@@ -1,449 +1,95 @@
 # Libellula
 
-**Probabilistic Risk-Control Architecture for Systematic Trading**
+**Gestão dinâmica de risco para o mercado de câmbio EUR/USD**
 
-![image](img/libellula.png)
+![Libellula](img/libellula.png)
 
->**"I have responded this inquiry in other occasions, but, then again, in my point of view, the most beautiful word in brazilian  portuguese is 'libellula' (english: dragonfly). This word is winged flying word! It is an erratic flight, a turbulent yet obstinate, perserverant flight."**
+## 1. O que é o Libellula
 
->> ***Aurélio Buarque de Holanda (most important brazilian lexicographer)***
+O Libellula estuda como ajustar uma posição em euro contra dólar a cada fechamento diário. Mesmo quando a previsão aponta na mesma direção por dois dias seguidos, a oscilação do mercado e o saldo da conta podem mudar. Por isso, o sistema reavalia quanto expor e onde encerrar a posição a cada nova decisão.
 
----
+Chamamos as quatro respostas de **outputs sagrados**. Juntas, elas descrevem uma operação simulada.
 
-## Replay diário de EUR/USD
+| Pergunta | Saída | Como ler |
+|---|---|---|
+| Comprar ou vender euros? | `direction` | `1` indica compra, `-1` indica venda e `0` indica ficar fora do mercado. |
+| Quanto da banca usar? | `exposure` | A banca é o capital disponível. Uma exposição de `0.40` corresponde a 40% desse capital. |
+| Onde realizar o ganho? | `tp_distance` | Distância do preço de entrada até o alvo de ganho, chamado *take profit*. |
+| Onde limitar a perda? | `sl_distance` | Distância do preço de entrada até o limite de perda, chamado *stop loss*. |
 
-Na raiz do repositório, com Python 3.13, instale as dependências e execute:
+**Exemplo de leitura.** Em uma compra simulada a 1,1000 dólar por euro, um alvo de 1% fica em 1,1110 e um stop de 0,5% fica em 1,0945. Em uma venda, o alvo fica abaixo da entrada e o stop fica acima. A exposição mede quanto capital participa da operação. A perda simulada também depende do movimento do preço até a saída.
 
-```powershell
-python -m pip install -r requirements-replay.txt
-python -m src.libellula.replay > replay-eurusd.jsonl
-```
+**Hoje o Libellula opera em modo sombra.** Ele registra o que teria feito e simula o resultado. O envio de ordens à corretora é uma etapa futura. A implantação do serviço continua manual.
 
-O worker calcula os indicadores técnicos, as cinco partes do envelope de
-risco e as previsões do TFT a partir do CSV original. Em seguida, combina
-envelope e previsão por data para reconstruir as 29 variáveis do estado de
-RL. Usa os pesos versionados do TFT e do RL. Os argumentos `--csv`,
-`--tft` e `--checkpoint` permitem informar arquivos compatíveis.
-O argumento `--state` carrega um Parquet materializado para reproduzir o
-modo anterior de comparação.
+## 2. Como funciona o serviço
 
-Cada linha JSON representa uma barra em ordem de data. No modo de cálculo,
-o registro inclui `indicators`, `risk_envelope`, `tft` e `rl_state`.
-Valores indisponíveis são registrados como `null`. Quando há decisão,
-`sacred_outputs` contém `direction`, `exposure`, `tp_distance` e `sl_distance`.
-Barras sem estado de RL ou com OHLC inválido recebem um status explícito.
-A operação simulada aparece em `settlement` na barra seguinte, com a data da
-decisão original. Se essa barra tiver OHLC inválido, o worker registra a
-ocorrência e descarta a execução simulada. A banca começa com o capital do
-checkpoint e segue continuamente, com os custos zerados do simulador original.
+O *worker* é o programa que processa as cotações. No desenho hospedado, o servidor executa o worker em um contêiner Docker, um ambiente que reúne código e bibliotecas. O banco de dados precisa ficar em armazenamento persistente para que uma nova execução possa continuar de onde a anterior parou.
 
-O replay reconstrói o pré-processamento do TFT e ajusta EPF e previsão por
-quantis no recorte histórico original. A primeira barra elegível é
-2024-07-18, cujo fechamento já fornece o último retorno dessa calibração.
-Para reusar os pesos, o CSV precisa conter o mesmo histórico de calibração.
-As janelas são calculadas sobre a série original, incluindo as barras com
-OHLC inconsistente para reproduzir os indicadores históricos. O simulador
-bloqueia decisões e liquidações que dependeriam diretamente dessas barras.
-As decisões incluem datas usadas no treinamento do RL e servem para
-verificar a execução do pipeline.
+Na branch [codex/model-bundle-transition](https://github.com/miguelrferreiraf/libellula/tree/codex/model-bundle-transition), com `--hub-v1`, o worker verifica a credencial de leitura, busca uma versão específica dos modelos no Hugging Face e confere os arquivos antes de usá-los. O agendamento local existente continua usando os modelos salvos no projeto.
 
-## Feeds de mercado em modo sombra
+1. **Obter os preços.** O worker consulta o fornecedor configurado, como Twelve Data ou OANDA Practice. Cada barra diária reúne abertura, máxima, mínima e fechamento. O worker verifica o que já está salvo e incorpora as novas barras encerradas.
+2. **Calcular os indicadores.** Médias móveis mostram a tendência em diferentes períodos. Outros indicadores medem a velocidade e a intensidade das mudanças de preço.
+3. **Prever o próximo movimento.** O TFT (*Temporal Fusion Transformer*) é um modelo que lê sequências de dados. Ele estima a variação percentual do preço na próxima barra. O sinal da previsão orienta a direção da posição.
+4. **Estimar o envelope de risco.** A partir dos mesmos indicadores, o sistema estima uma faixa de retornos e avalia movimentos extremos. Uma faixa mais larga indica maior dispersão dos cenários. Essa análise complementa a previsão do TFT.
+5. **Ajustar a posição à banca.** A previsão e o envelope formam 29 variáveis de mercado. O modelo de aprendizagem por reforço (RL) também considera o saldo simulado e quanto ele caiu desde o maior saldo atingido. A estratégia combina a direção com a exposição, o alvo e o stop para produzir os quatro outputs.
+6. **Registrar e acompanhar.** O worker grava a decisão no SQLite, um banco de dados em arquivo. Quando chega a barra seguinte, o simulador calcula o resultado da decisão anterior. Por isso, a decisão mais recente pode ainda estar sem resultado.
+7. **Abrir a ordem na corretora, na etapa futura.** A integração com o *broker* (corretora) deverá converter a exposição em quantidade negociável, calcular os preços de alvo e stop e acompanhar a confirmação da ordem. O fluxo atual termina no registro em sombra.
 
-Os adaptadores ficam em `src/libellula/feeds/`. O comando
-`python -m src.libellula.shadow` usa OANDA Practice por padrão. Escolha
-`--provider twelvedata` para consultar EUR/USD diário pela Twelve Data.
-Configure a credencial indicada na mesma sessão do PowerShell que executará
-o worker.
+O **replay** percorre as barras históricas em ordem para repetir esse processo. A referência v1 contém **1.568 barras e 409 decisões**. As primeiras barras ajudam a formar o histórico dos indicadores e dos modelos. A reprodução exata verifica a consistência do cálculo. O desempenho em operações reais permanece desconhecido.
 
-| Fornecedor | Variável de ambiente | SQLite padrão | Intervalo de consulta |
-| --- | --- | --- | --- |
-| `oanda` | `OANDA_PRACTICE_TOKEN` | `.libellula/oanda-shadow.sqlite3` | 60 s |
-| `twelvedata` | `TWELVEDATA_API_KEY` | `.libellula/twelvedata-shadow.sqlite3` | 300 s |
+## 3. Onde encontrar cada parte
 
-Na raiz do repositório:
+| Caminho | Para que serve |
+|---|---|
+| [src/libellula/shadow.py](src/libellula/shadow.py) e [feeds/](src/libellula/feeds/) | Comece aqui para entender como o worker recebe as barras e salva as decisões. |
+| [scheduled_shadow.py](src/libellula/scheduled_shadow.py) | Inicia uma rodada do agendamento local. |
+| [features.py](src/libellula/features.py), [tft.py](src/libellula/tft.py) e [rl_policy.py](src/libellula/rl_policy.py) | Calculam indicadores e risco, estimam o retorno e simulam a gestão da banca. |
+| [replay.py](src/libellula/replay.py) e [shadow_audit.py](src/libellula/shadow_audit.py) | Reconstroem o histórico e permitem verificar em quais dias houve barras e decisões. |
+| [model_bundle.py](https://github.com/miguelrferreiraf/libellula/blob/codex/model-bundle-transition/src/libellula/model_bundle.py) e [hub_bundle.py](https://github.com/miguelrferreiraf/libellula/blob/codex/model-bundle-transition/src/libellula/hub_bundle.py) | Na branch de desenvolvimento, reúnem os modelos e as transformações dos dados em um pacote e verificam a versão baixada. |
+| [dashboard.py](src/libellula/dashboard.py) e [dashboard.html](src/libellula/dashboard.html) | Fornecem os dados e a página do painel local. |
+| [data/](data/README.md) e [notebooks/](notebooks/) | Documentam os dados e guardam os experimentos de pesquisa. O [CSV de EUR/USD](data/raw/EUR_USD.csv) alimenta o replay. |
+| `.libellula/` | Guarda bancos SQLite, cópias locais dos modelos e resultados fora do Git. |
+| [Dockerfile](Dockerfile), [dependências](requirements-replay.txt), [tests/](tests/) e [workflow de CI](.github/workflows/shadow-ci.yml) | Definem o ambiente, os testes e a publicação da imagem. Publicar uma imagem deixa uma versão disponível para implantação manual. |
 
-```powershell
-# Gera o relatório de comparação por data, com diferenças OHLC em pips
-python -m src.libellula.shadow --compare-only > comparacao-oanda.json
+O [guia de operação](OPERACAO.md) reúne comandos de instalação, execução com Docker, replay e auditoria. O [prospecto](libellula%20prospecto.pdf) apresenta a pesquisa original.
 
-# Faz uma consulta e processa as barras completas disponíveis
-python -m src.libellula.shadow --once
+## 4. Como ler o painel no localhost
 
-# Consulta continuamente, a cada 60 segundos por padrão
-python -m src.libellula.shadow
-
-# Exporta o que já foi persistido, sem precisar do token
-python -m src.libellula.shadow --export comparison > comparacao-oanda.json
-python -m src.libellula.shadow --export decisions > decisoes-sombra.jsonl
-```
-
-Para a Twelve Data, use o mesmo comando com o fornecedor explícito, inclusive
-na exportação:
-
-```powershell
-python -m src.libellula.shadow --provider twelvedata --compare-only > comparacao-twelvedata.json
-python -m src.libellula.shadow --provider twelvedata --once
-python -m src.libellula.shadow --provider twelvedata
-python -m src.libellula.shadow --provider twelvedata --export decisions > decisoes-twelvedata.jsonl
-python -m src.libellula.shadow --provider twelvedata --export candles > barras-twelvedata.jsonl
-python -m src.libellula.shadow --provider twelvedata --audit-calendar
-```
-
-A OANDA oferece preço médio (mid), abertura sem suavização e fechamento às
-17h de Nova York. O adaptador aceita barras marcadas como completas. A Twelve
-Data fornece OHLC diário em `Australia/Sydney`. O adaptador usa o fim do dia
-local e espera dois minutos antes de aceitar a barra, pois a API não fornece
-marcador de conclusão. No modo sombra, apenas as barras da Twelve Data
-datadas de segunda a sexta entram nos cálculos. Sábados e domingos ficam
-no SQLite para auditoria. O filtro também vale para barras da Twelve Data
-já armazenadas. Decisões históricas gravadas antes do filtro seguem
-disponíveis no banco. Para verificar o calendário sem consultar a API,
-`--audit-calendar` conta barras e outputs por tipo de sessão e lista as
-datas de fim de semana, inclusive aquelas com outputs históricos. O relatório compara cada
-fonte com o legado pela data da sessão e registra diferenças OHLC por
-barra, médias e máximos em pips e lacunas na janela sobreposta. O horário de
-fechamento do CSV legado é desconhecido.
-
-O CSV preserva o histórico de calibração dos modelos. O worker acrescenta à
-simulação as barras do fornecedor posteriores à última data do CSV, incluindo as que
-estiverem disponíveis no primeiro processamento. A banca simulada parte do
-capital inicial do checkpoint e percorre o histórico antes de gerar essas
-decisões. O campo `Change %` das novas barras é calculado entre fechamentos
-consecutivos da série combinada, em pontos percentuais com duas casas.
-
-Cada SQLite local (configurável com `--db`) pertence a um fornecedor.
-O worker grava cotação e decisão na mesma transação e retoma a consulta após a última
-barra persistida. O ciclo contínuo repete a consulta em falhas temporárias
-da rede ou da API. Use outro banco se trocar o CSV ou os pesos dos modelos.
-Os únicos resultados operacionais são registros em sombra e liquidações
-simuladas. A integração faz consultas GET ao endpoint de cotações.
-
-### Execução agendada da Twelve Data
-
-A automação local **Libellula — Twelve Data em sombra** roda de segunda
-a sexta às **11h30 em São Paulo**. Isso corresponde a 00h30 ou 01h30
-do dia seguinte em Sydney, conforme o horário de verão australiano.
-O worker já pode consultar a barra diária encerrada. O computador e o
-Codex precisam estar disponíveis no horário agendado.
-
-A automação chama `python -m src.libellula.scheduled_shadow`. O módulo lê
-`TWELVEDATA_API_KEY` do ambiente do usuário do Windows e executa o
-worker uma única vez em modo sombra. O banco recorrente é
-`.libellula/twelvedata-shadow.sqlite3`. O primeiro processamento pode
-consultar várias páginas do histórico. Em regime normal, cada dia
-agendado faz no máximo uma requisição, salvo se houver um intervalo de
-mais de 1.000 dias a recuperar. Execuções manuais também podem consumir
-cota.
-
-Cadastre a chave no PowerShell com entrada mascarada:
-
-```powershell
-$chave = Read-Host "Cole a chave da Twelve Data" -AsSecureString
-[Environment]::SetEnvironmentVariable(
-    'TWELVEDATA_API_KEY',
-    [System.Net.NetworkCredential]::new('', $chave).Password,
-    'User'
-)
-Remove-Variable chave
-```
-
-Para testar manualmente o mesmo procedimento ou auditar um banco já
-preenchido, na raiz do projeto:
-
-```powershell
-python -m src.libellula.scheduled_shadow
-python -m src.libellula.shadow --provider twelvedata --audit-calendar
-```
-
-### Docker e CI do worker em sombra
-
-Na raiz do repositório, construa a imagem e execute uma coleta da Twelve Data.
-O Docker lê `TWELVEDATA_API_KEY` do ambiente do PowerShell que chama o
-comando. Use o prompt mascarado descrito acima para carregar a chave e,
-se ela já estiver salva no Windows, copie-a para a sessão sem imprimir o valor.
-
-```powershell
-docker build -t libellula-shadow:local .
-$env:TWELVEDATA_API_KEY = [Environment]::GetEnvironmentVariable('TWELVEDATA_API_KEY', 'User')
-docker run --rm --env TWELVEDATA_API_KEY --mount source=libellula-twelvedata,target=/app/.libellula libellula-shadow:local
-```
-
-A imagem roda em CPU, com usuário sem privilégios e `--once` em modo
-sombra por padrão. O volume `libellula-twelvedata` conserva a base SQLite
-entre execuções. A chave é fornecida ao contêiner em tempo de execução.
-Use um volume separado se executar com outro fornecedor.
-
-Para auditar o volume local:
-
-```powershell
-docker run --rm --network none --mount source=libellula-twelvedata,target=/app/.libellula,readonly libellula-shadow:local --provider twelvedata --audit-calendar
-```
-
-O GitHub Actions constrói a imagem em pushes e pull requests e roda os
-testes do replay, da ingestão e do modo sombra dentro dela, com a rede
-desabilitada durante os testes. O workflow também aceita execução manual.
-Em pushes na `main`, depois que os jobs do worker e do dashboard passam,
-o workflow publica no GitHub Container Registry a mesma imagem que rodou
-os testes. A imagem recebe a tag `sha-<SHA completo do commit>`, exibida
-no resumo do job de publicação. A publicação usa o `GITHUB_TOKEN` do
-workflow. O pacote pode exigir autenticação para baixar a imagem,
-conforme sua visibilidade no GitHub.
-
-O deploy é manual. Substitua a tag abaixo pela que apareceu no resumo do
-job e rode com a chave de mercado já carregada no ambiente:
-
-```powershell
-$imagem = 'ghcr.io/miguelrferreiraf/libellula-shadow:sha-<SHA completo do commit>'
-docker pull $imagem
-docker run --rm --env TWELVEDATA_API_KEY --mount source=libellula-twelvedata,target=/app/.libellula $imagem
-```
-
-## Dashboard local
-
-Na raiz do Libellula, instale as dependências da interface e suba o
-FastAPI no endereço local:
+*Localhost* é o próprio computador em que o painel está rodando. Na raiz do projeto, com o ambiente Python ativado, execute os comandos abaixo.
 
 ```powershell
 python -m pip install -r requirements-dashboard.txt
 python -m src.libellula.dashboard
 ```
 
-Abra [http://127.0.0.1:8000](http://127.0.0.1:8000). A página atualiza a
-cada 30 segundos. O botão **Atualizar** relê o SQLite e o status do CI
-disponível, sujeito ao cache de um minuto da consulta ao GitHub.
+Abra [http://127.0.0.1:8000](http://127.0.0.1:8000). Leia os três cartões nesta ordem.
 
-- **Última barra fechada** mostra a sessão, o horário UTC de fechamento e o
-  OHLC. Uma barra de fim de semana pode ser a mais recente no banco.
-- **Últimos outputs sagrados** mostra a última decisão com direção,
-  exposição e distâncias percentuais do alvo e do stop. A data pode ser
-  anterior à da última barra.
-- **CI na main** mostra o último run do workflow, o commit, o resultado e
-  o link para os detalhes. Se a consulta ao GitHub falhar, as informações
-  do SQLite continuam disponíveis.
+1. **Última barra fechada** — confira a data da sessão e o horário de fechamento em UTC, o horário universal. Os quatro preços aparecem como OHLC, sigla em inglês para abertura, máxima, mínima e fechamento.
+2. **Últimos outputs sagrados** — compare a data da decisão com a data da barra. Uma barra de fim de semana pode aparecer no banco da Twelve Data sem gerar nova decisão. Leia a direção primeiro e depois confira exposição, alvo e stop.
+3. **CI na main** — mostra o último teste automatizado do código na versão principal do GitHub. Abra o link da execução para investigar falhas. Um teste aprovado não confirma que o serviço hospedado está rodando.
 
-O SQLite padrão é `.libellula/twelvedata-shadow.sqlite3`. Para inspecionar
-outra base, defina `$env:LIBELLULA_DASHBOARD_DB = 'C:\caminho\base.sqlite3'`
-antes de subir o servidor. O dashboard abre a base em modo somente
-leitura e consulta apenas o GitHub Actions. Ele usa os registros do worker
-em sombra e pode ser encerrado com `Ctrl+C`.
+A página se atualiza a cada 30 segundos. **Atualizar** relê o banco, e o resultado do GitHub pode ficar em memória por um minuto. O painel consulta o SQLite em modo somente leitura. Atualizar a página não dispara uma coleta de preços.
 
-## 1. Objective
+**Se a decisão esperada não aparecer**, confira qual banco está aberto. O padrão é `.libellula/twelvedata-shadow.sqlite3`. Para ler a base separada da branch de desenvolvimento do worker com `--hub-v1` e Twelve Data, se ela já existir, encerre o painel com `Ctrl+C` e execute na raiz do projeto.
 
-Libellula is a modular machine learning architecture designed to solve a capital allocation problem under structural uncertainty.
+```powershell
+$env:LIBELLULA_DASHBOARD_DB = (Resolve-Path .libellula/twelvedata-shadow-hub-v1.sqlite3).Path
+python -m src.libellula.dashboard
+```
 
-The system reframes systematic trading as a stochastic control problem.
-Directional prediction is treated as conditional information.
-Capital deployment is treated as the primary optimization target.
+O painel local só mostra as decisões do banco selecionado. Para acompanhar um worker hospedado, é preciso disponibilizar os registros desse serviço ao painel.
 
-The central objective is:
+## 5. Modelos e tecnologias
 
-* Maximize risk-adjusted capital growth
-* Minimize probability of ruin
-* Control drawdown under non-stationary regimes
+Os dois modelos compartilham o [repositório privado libellula-models](https://huggingface.co/migbora2857/libellula-models). Os links abaixo apontam para a [revisão v1 fixada](https://huggingface.co/migbora2857/libellula-models/tree/371e4752b84d9619c6d5e1632c129c9f6d19d453/v1) e exigem acesso de leitura.
 
----
+- [TFT preditivo](https://huggingface.co/migbora2857/libellula-models/blob/371e4752b84d9619c6d5e1632c129c9f6d19d453/v1/tft_model.pth) e [agente RL de gestão da banca](https://huggingface.co/migbora2857/libellula-models/blob/371e4752b84d9619c6d5e1632c129c9f6d19d453/v1/agent_checkpoint.pt)
+- [Preparação dos dados](https://huggingface.co/migbora2857/libellula-models/blob/371e4752b84d9619c6d5e1632c129c9f6d19d453/v1/preprocessing.joblib) e [manifesto com versões e hashes de integridade](https://huggingface.co/migbora2857/libellula-models/blob/371e4752b84d9619c6d5e1632c129c9f6d19d453/v1/manifest.json)
 
-## 2. Conceptual Framework
-
-Financial markets exhibit:
-
-* Non-stationarity
-* Heavy-tailed return distributions
-* Volatility clustering
-* Regime shifts
-* Structural uncertainty
-
-Point prediction alone is insufficient to ensure long-term capital survival.
-Libellula integrates predictive modeling with probabilistic risk modeling and reinforcement learning–based policy optimization.
-
-The system architecture separates:
-
-* Forecast generation
-* Risk-state construction
-* Scenario expansion
-* Capital control
-
----
-
-## 3. System Architecture
-
-### 3.1 Predictive Layer — Temporal Fusion Transformer (TFT)
-
-A multivariate Temporal Fusion Transformer models temporal dependencies across structured financial features.
-
-Input:
-
-* Multivariate price series
-* Technical indicators
-* Structural features
-* Contextual macro features (optional)
-
-Output:
-
-* Conditional return forecast
-* Directional bias
-* Uncertainty proxies (preferred: quantiles or distributional outputs rather than point estimates only)
-
-This layer generates probabilistic expectations but does not issue trade decisions.
-
----
-
-### 3.2 Risk Envelope Layer
-
-The Risk Envelope is a composite probabilistic modeling framework designed to quantify exposure and structural vulnerability.
-
-Components may include:
-
-* Conditional volatility estimation
-* Tail-risk modeling
-* Drawdown probability estimation
-* Regime detection mechanisms
-* Exposure sensitivity metrics
-* Correlation structure analysis
-
-Outputs are aggregated into a multivariate risk-state dataset containing:
-
-* Predictive outputs from TFT
-* Risk metrics
-* Distributional statistics
-* Regime indicators
-* Structural exposure variables
-
-This dataset represents a probabilistic snapshot of the current market configuration.
-
----
-
-### 3.3 Monte Carlo Scenario Expansion
-
-The risk-state dataset is expanded using state-conditional Monte Carlo simulation.
-
-Purpose:
-
-* Generate thousands of plausible trajectories
-* Approximate empirical outcome distributions
-* Stress-test capital allocation decisions
-* Reduce deterministic bias
-
-The simulation process is conditional on:
-
-* Current volatility structure
-* Estimated regime
-* Tail characteristics
-
-The result is a synthetic scenario dataset representing probabilistic future paths.
-
----
-
-### 3.4 Capital Control Layer — Reinforcement Learning
-
-The final layer is a reinforcement learning agent responsible exclusively for capital management.
-
-Input:
-
-* Monte Carlo–expanded scenario dataset
-* Risk-state features
-* Predictive outputs
-
-Output:
-
-* Position size
-* Stop-loss parameters
-* Exposure adjustments
-
-The RL agent learns a policy mapping probabilistic state representations to allocation decisions.
-
----
-
-## 4. Optimization Objective
-
-The reinforcement learning agent is trained under an explicitly defined objective function.
-
-Possible optimization targets include:
-
-* Risk-adjusted return maximization
-* Drawdown minimization
-* Utility-based growth optimization
-* Risk-of-ruin minimization
-* Volatility targeting stability
-
-The reward function is designed to penalize:
-
-* Excessive drawdown
-* Capital instability
-* Tail exposure amplification
-
-The system does not attempt to maximize raw directional accuracy.
-It optimizes capital behavior under uncertainty.
-
----
-
-## 5. Design Principles
-
-1. Prediction is conditional input, not certainty.
-2. Risk is modeled explicitly and structurally.
-3. Scenario expansion improves policy robustness.
-4. Allocation is optimized via learned policy control.
-5. Survival precedes aggressive growth.
-
----
-
-## 6. Methodological Constraints
-
-To reduce structural overfitting and leakage:
-
-* Training and validation pipelines are strictly segregated.
-* Monte Carlo expansion is conditional and regime-aware.
-* Reinforcement learning is trained on scenario distributions rather than single historical paths.
-* Model stacking avoids circular dependency between predictive and risk layers.
-* Backtesting incorporates transaction costs, slippage, and execution constraints.
-
----
-
-## 7. High-Level Data Flow
-
-Market Data
-→ TFT Predictive Model
-→ Risk Envelope Models
-→ Multivariate Risk-State Dataset
-→ Monte Carlo Scenario Expansion
-→ Reinforcement Learning Capital Controller
-→ Position Size and Risk Parameters
-
----
-
-## Data provenance and reproducibility
-
-The project data catalogue, current file fingerprints, transformation lineage, and known provenance limitations are documented in [data/README.md](data/README.md). The raw source provider, collection timezone, and vendor export parameters were not recorded for the files presently in the repository; they must be supplied at the next data acquisition.
-
----
-
-## 8. Research Directions
-
-* Distributional forecasting instead of point forecasting
-* Regime-aware Monte Carlo engines
-* Tail-risk penalized reward shaping
-* Multi-asset portfolio extension
-* Dynamic leverage constraints
-* Capital efficiency benchmarking
-
----
-
-## 9. Development Status
-
-* Predictive module: under development
-* Risk envelope module: under development
-* Monte Carlo expansion engine: conceptual design completed
-* Reinforcement learning controller: architecture defined
-* Reward function formalization: pending refinement
-
----
-
-## 10. Positioning
-
-Libellula is not a prediction engine.
-
-It is a probabilistic capital control system built to operate under uncertainty, structural regime shifts, and heavy-tailed market dynamics.
-
-Its goal is not to forecast certainty.
-
-Its goal is to optimize capital behavior within probabilistic reality.
+| Área | Tecnologias |
+|---|---|
+| Cotações | [Twelve Data](https://twelvedata.com/) e [OANDA](https://developer.oanda.com/rest-live-v20/introduction/) |
+| Pesquisa e análise | [Python](https://www.python.org/), [Jupyter](https://jupyter.org/), [NumPy](https://numpy.org/), [pandas](https://pandas.pydata.org/), [SciPy](https://scipy.org/) e [PyArrow](https://arrow.apache.org/docs/python/) |
+| Modelagem | [PyTorch](https://pytorch.org/), [Lightning](https://lightning.ai/), [PyTorch Forecasting](https://pytorch-forecasting.readthedocs.io/), [scikit-learn](https://scikit-learn.org/) e [Joblib](https://joblib.readthedocs.io/) |
+| Banco e painel | [SQLite](https://sqlite.org/), [FastAPI](https://fastapi.tiangolo.com/) e [Uvicorn](https://www.uvicorn.org/) |
+| Execução e distribuição | [Docker](https://www.docker.com/), [GitHub Actions do projeto](https://github.com/miguelrferreiraf/libellula/actions/workflows/shadow-ci.yml) e [imagem do worker](https://github.com/users/miguelrferreiraf/packages/container/package/libellula-shadow) |
