@@ -20,6 +20,7 @@ from .feeds.twelvedata import TwelveDataFeed
 from .replay import DEFAULT_CHECKPOINT, DEFAULT_CSV, DEFAULT_TFT, calculate_stages, load_bars, replay
 from .rl_policy import load_agent
 from .shadow_audit import audit_calendar
+from .run_history import stage
 
 
 PROVIDERS = {
@@ -61,11 +62,13 @@ def connect(path, fingerprint, provider):
     return db
 
 
-def poll(db, feed: DailyFeed, legacy, agent, tft_path):
+def poll(db, feed: DailyFeed, legacy, agent, tft_path, *, bundle=None, model_revision=None):
     cursor, = db.execute("SELECT max(opened_at) FROM candles").fetchone()
     first_day = legacy.index.min().date()
+    stage("Consulta de cotações")
     incoming = list(feed.closed_candles(cursor or feed.initial_cursor(first_day), include_first=cursor is None))
     if not incoming:
+        stage("Nenhuma barra nova")
         return []
 
     # O lock faz a retomada e a publicação atômicas, inclusive com dois workers.
@@ -78,6 +81,7 @@ def poll(db, feed: DailyFeed, legacy, agent, tft_path):
         last_opened = saved[-1].opened_at if saved else ""
         fresh = [candle for candle in incoming if candle.opened_at > last_opened]
         if not fresh:
+            stage("Nenhuma barra nova")
             return []
 
         last_legacy = legacy.index.max().date().isoformat()
@@ -99,19 +103,24 @@ def poll(db, feed: DailyFeed, legacy, agent, tft_path):
             bars = pd.concat([legacy, prices]).sort_index()
             change = bars["Close"].pct_change(fill_method=None).mul(100).round(2)
             bars.loc[prices.index, "Change %"] = change.loc[prices.index]
-            features, stages = calculate_stages(bars, tft_path, agent["feature_columns"])
+            stage("Indicadores e previsão TFT")
+            features, stages = calculate_stages(bars, tft_path, agent["feature_columns"], bundle=bundle)
+            stage("Simulação e gestão de banca RL")
             records = {
                 record["date"]: record
                 for record in replay(bars, features, agent, stages=stages)
                 if record["date"] in new_dates
             }
 
+        stage("Gravação das barras no SQLite")
         output = []
         for candle in fresh:
             record = records.get(candle.date)
             record_json = None
             if record is not None:
                 record.update(mode="shadow", source=feed.source, candle=asdict(candle))
+                if model_revision is not None:
+                    record["model_revision"] = model_revision
                 record_json = json.dumps(record, allow_nan=False)
                 output.append(record_json)
             db.execute(
@@ -123,14 +132,16 @@ def poll(db, feed: DailyFeed, legacy, agent, tft_path):
             db.execute(
                 "INSERT INTO config VALUES ('comparison', ?)", (json.dumps(report, allow_nan=False),)
             )
-        return output
+    stage(f"Gravadas {len(fresh)} barras · {len(output)} registros de simulação")
+    return output
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
-    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
-    parser.add_argument("--tft", type=Path, default=DEFAULT_TFT)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--tft", type=Path)
+    parser.add_argument("--hub-v1", action="store_true", help="Usa a revisão fixada dos modelos no Hugging Face.")
     parser.add_argument("--provider", choices=PROVIDERS, default="oanda")
     parser.add_argument("--db", type=Path)
     parser.add_argument("--poll-seconds", type=int)
@@ -142,9 +153,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.poll_seconds is not None and args.poll_seconds <= 0:
         parser.error("--poll-seconds deve ser positivo.")
+    if args.hub_v1 and (args.tft is not None or args.checkpoint is not None):
+        parser.error("--hub-v1 é incompatível com --tft e --checkpoint.")
     feed_class, credential_name, default_interval = PROVIDERS[args.provider]
     interval = args.poll_seconds or default_interval
-    db_path = args.db or Path(f".libellula/{args.provider}-shadow.sqlite3")
+    suffix = "-hub-v1" if args.hub_v1 else ""
+    db_path = args.db or Path(f".libellula/{args.provider}-shadow{suffix}.sqlite3")
 
     try:
         if args.export or args.audit_calendar:
@@ -166,6 +180,7 @@ def main(argv=None):
         if not token:
             raise ValueError(f"Defina {credential_name} para acessar o fornecedor {args.provider}.")
         feed = feed_class(token)
+        stage("Leitura do histórico de preços")
         legacy = load_bars(args.csv, include_change=True)
         if args.compare_only:
             start = feed.initial_cursor(legacy.index.min().date())
@@ -176,14 +191,29 @@ def main(argv=None):
         import torch
 
         torch.set_num_threads(min(4, torch.get_num_threads()))
-        fingerprint = json.dumps([
-            sha256(path.read_bytes()).hexdigest() for path in (args.csv, args.tft, args.checkpoint)
-        ])
-        agent = load_agent(args.checkpoint)
+        bundle = None
+        model_revision = None
+        tft_path = args.tft or DEFAULT_TFT
+        checkpoint = args.checkpoint or DEFAULT_CHECKPOINT
+        if args.hub_v1:
+            from .hub_bundle import REVISION, download_bundle
+
+            bundle = download_bundle(db_path.parent / "hf-cache")
+            tft_path, checkpoint = bundle.tft_checkpoint, bundle.rl_checkpoint
+            model_revision = REVISION
+        hashes = [sha256(path.read_bytes()).hexdigest() for path in (args.csv, tft_path, checkpoint)]
+        fingerprint = json.dumps([*hashes, model_revision] if bundle else hashes)
+        stage("Carregamento do agente RL")
+        agent = load_agent(checkpoint)
+        if bundle and bundle.feature_columns != agent["feature_columns"]:
+            raise ValueError("As colunas de RL divergem do manifesto do pacote.")
+        stage("Abertura e validação do SQLite")
         with closing(connect(db_path, fingerprint, args.provider)) as db:
             while True:
                 try:
-                    for record in poll(db, feed, legacy, agent, args.tft):
+                    for record in poll(
+                        db, feed, legacy, agent, tft_path, bundle=bundle, model_revision=model_revision,
+                    ):
                         print(record, flush=True)
                 except FeedUnavailable as error:
                     if args.once:
@@ -193,6 +223,8 @@ def main(argv=None):
                     return
                 time.sleep(interval)
     except KeyboardInterrupt:
+        if args.once:
+            raise
         return
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error) as error:
         parser.exit(1, f"Falha no modo sombra: {error}\n")
