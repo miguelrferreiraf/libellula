@@ -11,10 +11,8 @@ from tempfile import TemporaryDirectory
 
 import joblib
 
-TFT_FILE = "tft_model.pth"
-RL_FILE = "agent_checkpoint.pt"
-PREPROCESSING_FILE = "preprocessing.joblib"
-FILES = (TFT_FILE, RL_FILE, PREPROCESSING_FILE)
+from .bundle_info import TFT_FILE, RL_FILE, PREPROCESSING_FILE, FILES
+
 RUNTIME_PACKAGES = (
     "joblib", "lightning", "numpy", "pandas", "pytorch-forecasting",
     "scikit-learn", "scipy", "torch",

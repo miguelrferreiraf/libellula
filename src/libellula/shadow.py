@@ -20,6 +20,7 @@ from .feeds.twelvedata import TwelveDataFeed
 from .replay import DEFAULT_CHECKPOINT, DEFAULT_CSV, DEFAULT_TFT, calculate_stages, load_bars, replay
 from .rl_policy import load_agent
 from .shadow_audit import audit_calendar
+from .run_history import stage
 
 
 PROVIDERS = {
@@ -64,8 +65,10 @@ def connect(path, fingerprint, provider):
 def poll(db, feed: DailyFeed, legacy, agent, tft_path, *, bundle=None, model_revision=None):
     cursor, = db.execute("SELECT max(opened_at) FROM candles").fetchone()
     first_day = legacy.index.min().date()
+    stage("Consulta de cotações")
     incoming = list(feed.closed_candles(cursor or feed.initial_cursor(first_day), include_first=cursor is None))
     if not incoming:
+        stage("Nenhuma barra nova")
         return []
 
     # O lock faz a retomada e a publicação atômicas, inclusive com dois workers.
@@ -78,6 +81,7 @@ def poll(db, feed: DailyFeed, legacy, agent, tft_path, *, bundle=None, model_rev
         last_opened = saved[-1].opened_at if saved else ""
         fresh = [candle for candle in incoming if candle.opened_at > last_opened]
         if not fresh:
+            stage("Nenhuma barra nova")
             return []
 
         last_legacy = legacy.index.max().date().isoformat()
@@ -99,13 +103,16 @@ def poll(db, feed: DailyFeed, legacy, agent, tft_path, *, bundle=None, model_rev
             bars = pd.concat([legacy, prices]).sort_index()
             change = bars["Close"].pct_change(fill_method=None).mul(100).round(2)
             bars.loc[prices.index, "Change %"] = change.loc[prices.index]
+            stage("Indicadores e previsão TFT")
             features, stages = calculate_stages(bars, tft_path, agent["feature_columns"], bundle=bundle)
+            stage("Simulação e gestão de banca RL")
             records = {
                 record["date"]: record
                 for record in replay(bars, features, agent, stages=stages)
                 if record["date"] in new_dates
             }
 
+        stage("Gravação das barras no SQLite")
         output = []
         for candle in fresh:
             record = records.get(candle.date)
@@ -125,7 +132,8 @@ def poll(db, feed: DailyFeed, legacy, agent, tft_path, *, bundle=None, model_rev
             db.execute(
                 "INSERT INTO config VALUES ('comparison', ?)", (json.dumps(report, allow_nan=False),)
             )
-        return output
+    stage(f"Gravadas {len(fresh)} barras · {len(output)} registros de simulação")
+    return output
 
 
 def main(argv=None):
@@ -172,6 +180,7 @@ def main(argv=None):
         if not token:
             raise ValueError(f"Defina {credential_name} para acessar o fornecedor {args.provider}.")
         feed = feed_class(token)
+        stage("Leitura do histórico de preços")
         legacy = load_bars(args.csv, include_change=True)
         if args.compare_only:
             start = feed.initial_cursor(legacy.index.min().date())
@@ -194,9 +203,11 @@ def main(argv=None):
             model_revision = REVISION
         hashes = [sha256(path.read_bytes()).hexdigest() for path in (args.csv, tft_path, checkpoint)]
         fingerprint = json.dumps([*hashes, model_revision] if bundle else hashes)
+        stage("Carregamento do agente RL")
         agent = load_agent(checkpoint)
         if bundle and bundle.feature_columns != agent["feature_columns"]:
             raise ValueError("As colunas de RL divergem do manifesto do pacote.")
+        stage("Abertura e validação do SQLite")
         with closing(connect(db_path, fingerprint, args.provider)) as db:
             while True:
                 try:
@@ -212,6 +223,8 @@ def main(argv=None):
                     return
                 time.sleep(interval)
     except KeyboardInterrupt:
+        if args.once:
+            raise
         return
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error) as error:
         parser.exit(1, f"Falha no modo sombra: {error}\n")

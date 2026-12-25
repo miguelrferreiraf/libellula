@@ -235,7 +235,7 @@ Para testar manualmente o mesmo procedimento ou auditar um banco já
 preenchido, na raiz do projeto:
 
 ```powershell
-python -m src.libellula.scheduled_shadow
+python -m src.libellula.scheduled_shadow --manual
 python -m src.libellula.shadow --provider twelvedata --audit-calendar
 ```
 
@@ -284,29 +284,42 @@ docker run --rm --env TWELVEDATA_API_KEY --mount source=libellula-twelvedata,tar
 
 ## Dashboard local
 
-Na raiz do Libellula, instale as dependências da interface e suba o
-FastAPI no endereço local:
+Na raiz do projeto, execute no PowerShell com Python 3.11 ou superior.
+O servidor local usa a biblioteca padrão do Python.
 
 ```powershell
-python -m pip install -r requirements-dashboard.txt
-python -m src.libellula.dashboard
+python -m src.libellula.dashboard --open
 ```
 
-Abra [http://127.0.0.1:8000](http://127.0.0.1:8000). A página atualiza a
-cada 30 segundos. O botão **Atualizar** relê o SQLite e o status do CI
-disponível, sujeito ao cache de um minuto da consulta ao GitHub.
+Mantenha o terminal aberto. Se o servidor já estiver em execução, acesse
+[http://127.0.0.1:8000/](http://127.0.0.1:8000/) diretamente. Para encerrar,
+pressione `Ctrl+C`. Reinicie o servidor após alterar variáveis de ambiente.
 
-- **Última barra fechada** mostra a sessão, o horário UTC de fechamento e o
-  OHLC. Uma barra de fim de semana pode ser a mais recente no banco.
-- **Últimos outputs sagrados** mostra a última decisão com direção,
-  exposição e distâncias percentuais do alvo e do stop. A data pode ser
-  anterior à da última barra.
-- **CI na main** mostra o último run do workflow, o commit, o resultado e
-  o link para os detalhes. Se a consulta ao GitHub falhar, as informações
-  do SQLite continuam disponíveis.
+### Como acompanhar uma rodada
 
-O SQLite padrão é `.libellula/twelvedata-shadow.sqlite3`. Para inspecionar
-outra base, defina `$env:LIBELLULA_DASHBOARD_DB = 'C:\caminho\base.sqlite3'`
-antes de subir o servidor. O dashboard abre a base em modo somente
-leitura e consulta apenas o GitHub Actions. Ele usa os registros do worker
-em sombra e pode ser encerrado com `Ctrl+C`.
+1. Compare a última sessão encerrada com o sinal para a próxima sessão.
+   O resultado líquido de uma simulação vem do sinal da sessão anterior.
+2. Confira **Execuções da coleta local**. O diário
+   `.libellula/scheduled-runs.sqlite3` mostra a etapa em andamento ou o
+   erro resumido. Uma coleta manual bem-sucedida não apaga a última falha
+   agendada. Se a automação nem iniciar, o painel sinaliza a ausência de
+   registro após 15 minutos de tolerância nos dias previstos.
+3. No fim da página, depois de Commits e Pushes, abra **Onde está o
+   Libellula?**. Filtre por falhas e use **Investigar** para abrir os
+   relatórios disponíveis. Uma consulta sem confirmação pode indicar
+   problema de rede, permissão ou limite de acesso.
+
+O painel consulta `.libellula/twelvedata-shadow.sqlite3` em modo somente
+leitura. Para abrir outra base, defina `$env:LIBELLULA_DASHBOARD_DB = 'C:\caminho\base.sqlite3'` antes de iniciar o servidor. O diário de
+execuções permanece independente da base de preços selecionada.
+
+Com a página aberta, as consultas locais ocorrem a cada 10 segundos.
+Docker e o túnel remoto são consultados a cada 30 segundos, Hugging Face
+a cada minuto e o registro de imagens a cada dois minutos. O GitHub usa
+cache de quatro minutos ou um minuto com `LIBELLULA_GITHUB_TOKEN`.
+**Atualizar** respeita o cache e não consome cota da Twelve Data.
+
+Consulte o [README](README.md) para configurar o acesso ao Hugging Face,
+o contexto Docker e o túnel SSH. Sem o túnel, o diário remoto fica inativo.
+A imagem padrão executa `shadow --once`. Para registrar as etapas no diário,
+o agendador deve chamar `scheduled_shadow` com armazenamento persistente.

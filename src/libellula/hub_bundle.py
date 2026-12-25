@@ -5,11 +5,7 @@ from pathlib import Path
 
 from .model_bundle import FILES, digest, load_bundle
 
-REPOSITORY = "migbora2857/libellula-models"
-REVISION = "371e4752b84d9619c6d5e1632c129c9f6d19d453"
-MANIFEST_SHA256 = "9de6873694834ac71e217acf07a1fdc0fad08634fc05f21b5567bd565c7f2bbf"
-TOKEN_ENV = "LIBELLULA_HF_READ_TOKEN"
-
+from .bundle_info import REPOSITORY, REVISION, MANIFEST_SHA256, TOKEN_ENV
 
 def download_bundle(cache_dir):
     token = os.environ.get(TOKEN_ENV, "").strip()

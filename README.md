@@ -1,12 +1,10 @@
 # Libellula
 
-**Gestão dinâmica de risco para operações financeiras**
+**Gestão dinâmica de risco para o mercado de câmbio EUR/USD**
 
 ![Libellula](img/libellula.png)
 
 ## 1. O que é o Libellula
-
-O EUR/USD é o primeiro ativo usado no treinamento e na validação dos modelos. A expansão para outros ativos exigirá dados, regras de negociação e testes próprios para cada instrumento.
 
 O Libellula estuda como ajustar uma posição em euro contra dólar a cada fechamento diário. Mesmo quando a previsão aponta na mesma direção por dois dias seguidos, a oscilação do mercado e o saldo da conta podem mudar. Por isso, o sistema reavalia quanto expor e onde encerrar a posição a cada nova decisão.
 
@@ -39,6 +37,22 @@ Com `--hub-v1`, o worker verifica a credencial de leitura, busca uma versão esp
 
 O **replay** percorre as barras históricas em ordem para repetir esse processo. A referência v1 contém **1.568 barras e 409 decisões**. As primeiras barras ajudam a formar o histórico dos indicadores e dos modelos. A reprodução exata verifica a consistência do cálculo. O desempenho em operações reais permanece desconhecido.
 
+### Onde está o Libellula?
+
+| Componente | Localização | Como acompanhar |
+|---|---|---|
+| Código-fonte | [GitHub](https://github.com/miguelrferreiraf/libellula) e cópia local | Compare a main com a versão em uso, commits e pushes. |
+| TFT preditivo e agente RL | [Hugging Face](https://huggingface.co/migbora2857/libellula-models) e arquivos locais | Confira os dois modelos, o pré-processamento e o manifesto da revisão v1. A coleta agendada usa os modelos locais. |
+| Testes automáticos | [GitHub Actions](https://github.com/miguelrferreiraf/libellula/actions/workflows/shadow-ci.yml) | Abra cada etapa para localizar a falha nos testes do coletor ou do painel. |
+| Publicação da imagem | [GitHub Container Registry](https://github.com/users/miguelrferreiraf/packages/container/package/libellula-shadow) | Confira a etapa de publicação na main e se o manifesto da imagem pode ser lido. |
+| Motor, imagens e contêineres | Docker Desktop Linux ou contexto selecionado | A imagem empacota o programa. A execução padrão termina após uma coleta. Com `--rm`, o contêiner desaparece ao sair. |
+| Coleta de cotações | Twelve Data e automação local do Codex | Segunda a sexta às 11h30 de São Paulo. Compare a última rodada agendada com a última coleta, que pode ser manual. |
+| Preços, decisões e diário | SQLite em `.libellula/` | Confira a última sessão, o sinal, o resultado da simulação e os erros de execução. |
+| Servidor independente | Implantação pendente | O monitor remoto fica inativo até que um servidor e uma conexão sejam configurados. |
+| Corretora | Integração futura | O modo sombra não envia ordens reais. |
+
+Este quadro descreve a arquitetura. Consulte o [painel local](http://127.0.0.1:8000/) para ver a situação de cada verificação e o horário da leitura.
+
 ## 3. Onde encontrar cada parte
 
 | Caminho | Para que serve |
@@ -57,20 +71,27 @@ O [guia de operação](OPERACAO.md) reúne comandos de instalação, validação
 
 ## 4. Como ler o painel no localhost
 
-*Localhost* é o próprio computador em que o painel está rodando. Na raiz do projeto, com o ambiente Python ativado, execute os comandos abaixo.
+Na raiz do projeto, use Python 3.11 ou superior. O painel local usa a biblioteca padrão.
 
 ```powershell
-python -m pip install -r requirements-dashboard.txt
-python -m src.libellula.dashboard
+python -m src.libellula.dashboard --open
 ```
 
-Abra [http://127.0.0.1:8000](http://127.0.0.1:8000). Leia os três cartões nesta ordem.
+Mantenha o terminal aberto. Sem `--open`, abra [http://127.0.0.1:8000/](http://127.0.0.1:8000/) manualmente. Encerre com `Ctrl+C`. O quadro **Onde está o Libellula?** fica no fim do painel, depois de Commits e Pushes. Use os filtros para isolar falhas ou consultas sem confirmação. Clique em **Investigar** para abrir a origem. O registro de mudanças dura enquanto a aba estiver aberta. O diário de coletas permanece no disco.
 
-1. **Última barra fechada** — confira a data da sessão e o horário de fechamento em UTC, o horário universal. Os quatro preços aparecem como OHLC, sigla em inglês para abertura, máxima, mínima e fechamento.
-2. **Últimos outputs sagrados** — compare a data da decisão com a data da barra. Uma barra de fim de semana pode aparecer no banco da Twelve Data sem gerar nova decisão. Leia a direção primeiro e depois confira exposição, alvo e stop.
-3. **CI na main** — mostra o último teste automatizado do código na versão principal do GitHub. Abra o link da execução para investigar falhas. Um teste aprovado não confirma que o serviço hospedado está rodando.
+A verificação do agendamento considera os dias úteis de segunda a sexta, sem calendário de feriados, e tolera 15 minutos de atraso. Uma coleta manual não apaga uma falha agendada. O monitor não consulta a Twelve Data diretamente. Ele verifica a última execução, a atualidade dos preços e a última decisão.
 
-A página se atualiza a cada 30 segundos. **Atualizar** relê o banco, e o resultado do GitHub pode ficar em memória por um minuto. O painel consulta o SQLite em modo somente leitura. Atualizar a página não dispara uma coleta de preços.
+Os três cartões no início do painel resumem a sessão, o sinal e os testes.
+
+1. **Última sessão encerrada** — confira a data da sessão e o horário de fechamento em UTC, o horário universal. Os quatro preços aparecem como OHLC, sigla em inglês para abertura, máxima, mínima e fechamento.
+2. **Sinal para a próxima sessão** — compare a data da decisão com a data da barra. Uma barra de fim de semana pode aparecer no banco da Twelve Data sem gerar nova decisão. Leia a direção primeiro e depois confira exposição, alvo e stop.
+3. **Testes automáticos · CI** — mostra o último teste automatizado do código na versão principal do GitHub. Abra o link da execução para investigar falhas. Um teste aprovado não confirma que o serviço hospedado está rodando.
+
+O painel mostra as 50 últimas execuções locais de `scheduled_shadow`, com horários de São Paulo, status e erros resumidos. O diário `.libellula/scheduled-runs.sqlite3` é independente do banco de preços. Durante uma rodada, a coluna de detalhes acompanha a etapa em execução. Em caso de falha, ela preserva a última etapa e o erro resumido. A automação usa o comando sem argumentos. Para identificar uma coleta avulsa, execute `python -m src.libellula.scheduled_shadow --manual`. A coleta consome cota da Twelve Data. Se o processo nem iniciar, o diário não terá registro.
+
+O histórico exibe até 30 barras. Commits e pushes vêm do Git local. Para consultar os arquivos privados do TFT e do RL, disponibilize `LIBELLULA_HF_READ_TOKEN` no ambiente do servidor. O painel não baixa pesos. Para acompanhar Docker na nuvem, defina `$env:LIBELLULA_DOCKER_CONTEXT = "nome-do-contexto-remoto"` antes de iniciar, usando um nome existente em `docker context ls`. Por padrão a consulta usa o Docker ativo.
+
+Com a aba aberta, o painel consulta dados locais a cada 10 segundos, Docker e túnel a cada 30 segundos, Hugging Face a cada minuto e GHCR a cada dois minutos. A consulta do GitHub usa cache de quatro minutos para respeitar a cota anônima. Para reduzir a um minuto, configure `LIBELLULA_GITHUB_TOKEN` no ambiente do servidor com leitura de conteúdo e Actions do repositório. Reinicie o painel após alterar variáveis. O botão **Atualizar** respeita o cache. Se a CI estiver inacessível, o GHCR usa a referência local de `origin/main`, que pode estar desatualizada. O painel consulta o SQLite em modo somente leitura. Atualizar a página não dispara uma coleta de preços.
 
 **Se a decisão esperada não aparecer**, confira qual banco está aberto. O padrão é `.libellula/twelvedata-shadow.sqlite3`. Para ler a base separada do worker com `--hub-v1` e Twelve Data, se ela já existir, encerre o painel com `Ctrl+C` e execute na raiz do projeto.
 
@@ -80,6 +101,27 @@ python -m src.libellula.dashboard
 ```
 
 O painel local só mostra as decisões do banco selecionado. Para acompanhar um worker hospedado, é preciso disponibilizar os registros desse serviço ao painel.
+
+### Como acompanhar o futuro servidor pelo painel local
+
+Mantenha o painel do servidor em `127.0.0.1:8000` e execute-o na mesma instalação que recebe os dados do coletor. Para o diário funcionar, o agendador remoto precisa chamar `python -m src.libellula.scheduled_shadow` e compartilhar o diretório persistente `.libellula`. A imagem padrão chama `shadow --once` diretamente, sem criar esse diário. O servidor deve usar o mesmo horário da automação local para os alertas de atraso.
+
+Depois de configurar o acesso SSH ao servidor, abra um túnel em um terminal, substituindo o usuário e o endereço.
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18000:127.0.0.1:8000 usuario@servidor
+```
+
+Em outro terminal, na raiz do projeto, execute os comandos abaixo. Mantenha o túnel e os dois painéis em execução.
+
+```powershell
+$env:LIBELLULA_REMOTE_PORT = "18000"
+python -m src.libellula.dashboard --open
+```
+
+A aba local consulta apenas `/api/monitor/local` do servidor e sinaliza respostas com mais de 90 segundos. O detalhe de preços e o diário completo continuam locais. A conexão ao Docker é independente do túnel. Sem a página aberta não há alertas externos. Para uma instalação permanente, configure monitoramento externo e teste a restauração do banco antes de desligar a automação local.
+
+Veja a [comparação de hospedagem](HOSPEDAGEM.md) para estimativas e critérios de escolha.
 
 ## 5. Modelos e tecnologias
 
